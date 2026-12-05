@@ -88,15 +88,17 @@ def build_4ch_vae(cfg: dict, device="cuda", trainable: bool = False):
 
 
 class MaskHead(nn.Module):
-    """Small conv head: VAE latent z [B,16,1,30,30] -> normalized mask [B,1,1,240,240].
+    """5-class segmentation head on the VAE latent grid.
 
-    A 4x4 conv upsamples the 30x30 latent to the 240x240 pixel grid, then a
-    refinement block. Trained with weighted L1 + soft-Dice; detached from the
-    encoder by default so the image latent is never corrupted by mask loss.
+    VAE latent z [B,16,1,30,30] -> logits [B,5,1,240,240] over labels {0,1,2,3,4}.
+    Trained with class-weighted cross-entropy + multi-class soft-Dice (detached
+    from the encoder by default). Softmax gives tumor probability for the DiT
+    trajectory losses; argmax gives the label map for saving.
     """
 
-    def __init__(self, in_ch: int = 16, hidden: int = 64):
+    def __init__(self, in_ch: int = 16, hidden: int = 64, n_classes: int = 5):
         super().__init__()
+        self.n_classes = n_classes
         self.body = nn.Sequential(
             nn.Conv2d(in_ch, hidden, 3, padding=1),
             nn.GroupNorm(8, hidden),
@@ -112,13 +114,31 @@ class MaskHead(nn.Module):
             nn.SiLU(),
             nn.ConvTranspose2d(hidden // 4, hidden // 4, 4, stride=2, padding=1),   # 120->240
             nn.SiLU(),
-            nn.Conv2d(hidden // 4, 1, 1),
+            nn.Conv2d(hidden // 4, n_classes, 1),
         )
 
     def forward(self, z: torch.Tensor) -> torch.Tensor:
-        """z: [B,16,1,30,30] (raw, unscaled) -> mask [B,1,1,240,240] in [-1,1]."""
-        out = self.body(z.squeeze(2).float()).unsqueeze(2)
-        return out.clamp(-1, 1)
+        """z: [B,16,1,30,30] (raw, unscaled) -> logits [B,4,1,240,240]."""
+        return self.body(z.squeeze(2).float()).unsqueeze(2)
+
+    def probs(self, z: torch.Tensor) -> torch.Tensor:
+        """Class probabilities [B,4,1,240,240]."""
+        return torch.softmax(self.forward(z).float(), dim=1)
+
+    def tumor_prob(self, z: torch.Tensor) -> torch.Tensor:
+        """P(label > 0) [B,1,240,240] — used by DiT trajectory losses."""
+        return self.probs(z)[:, 1:].sum(dim=1, keepdim=True)
+
+    def continuous(self, z: torch.Tensor) -> torch.Tensor:
+        """Expected normalized mask value in [-1,1] [B,1,1,240,240] — keeps the
+        downstream 'continuous mask channel' interface (predict/evaluate/GRPO)."""
+        labels = torch.arange(self.n_classes, device=z.device, dtype=torch.float32)
+        exp = (self.probs(z) * labels.view(1, -1, 1, 1, 1)).sum(dim=1, keepdim=True)
+        return (exp / (self.n_classes - 1) * 2 - 1).clamp(-1, 1)
+
+    def labels(self, z: torch.Tensor) -> torch.Tensor:
+        """Argmax label map [B,1,240,240]."""
+        return self.forward(z).squeeze(2).argmax(dim=1, keepdim=True)
 
 
 def build_mask_head(cfg: dict, device="cuda", trainable: bool = False):
@@ -135,10 +155,14 @@ def build_mask_head(cfg: dict, device="cuda", trainable: bool = False):
 
 
 def decode_4ch(vae, mask_head, latent_scaled, scaling_factor=0.476986):
-    """Scaled DiT latent [B,16,30,30] -> [B,4,240,240] (3 image ch + mask, [-1,1])."""
+    """Scaled DiT latent [B,16,30,30] -> [B,4,240,240] (3 image ch + mask, [-1,1]).
+
+    The mask channel is the head's expected normalized label value; argmax
+    labels are recovered downstream by nearest-label rounding (denormalize_mask).
+    """
     z = (latent_scaled / scaling_factor).to(vae.dtype).unsqueeze(2)
     img = vae.decode(z, return_dict=False)[0].squeeze(2)          # [B,3,240,240]
-    mask = mask_head(z).squeeze(2).to(img.dtype)                  # [B,1,240,240]
+    mask = mask_head.continuous(z).squeeze(2).to(img.dtype)       # [B,1,240,240]
     return torch.cat([img, mask], dim=1)
 
 

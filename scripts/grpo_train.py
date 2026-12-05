@@ -131,7 +131,7 @@ def main():
                                   np.mean([ro["parts"][name] for ro in rollouts]), step)
             if step % log_img_every == 0:
                 # One row per rollout (t1c|t1n|t2f|mask), last row = GT.
-                gt_vol4 = torch.cat([gt_img, (gt_mask / 3.0 * 2 - 1).unsqueeze(0)], 0)
+                gt_vol4 = torch.cat([gt_img, (gt_mask / 4.0 * 2 - 1).unsqueeze(0)], 0)
                 writer.add_image("rollouts/pred_rows_gt_last",
                                  rollout_panel([ro["pred_vol"] for ro in rollouts] + [gt_vol4]), step)
             if step % 1 == 0:

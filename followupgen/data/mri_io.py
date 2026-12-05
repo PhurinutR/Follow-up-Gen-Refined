@@ -11,7 +11,7 @@ import nibabel as nib
 
 MODALITIES = ["t1c", "t1n", "t2f"]  # image channels (order fixed)
 CHANNELS = MODALITIES + ["mask"]    # 4th channel = tumor mask
-MASK_MAX_LABEL = 3
+MASK_MAX_LABEL = 4                  # dataset labels are {0,1,2,3,4} (verified)
 
 
 def load_nifti(path: str) -> np.ndarray:

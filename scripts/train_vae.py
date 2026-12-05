@@ -60,8 +60,13 @@ def main():
         for p in lpips_fn.parameters():
             p.requires_grad_(False)
 
-    opt = torch.optim.AdamW(list(vae.parameters()) + list(head.parameters()),
-                            lr=tc["lr"], weight_decay=0.0)
+    opt = torch.optim.AdamW(
+        [
+            {"params": list(vae.parameters()), "lr": tc["lr"]},
+            {"params": list(head.parameters()), "lr": tc.get("mask_lr", 1e-4)},
+        ], lr=tc["lr"], weight_decay=0.0)
+    class_w = torch.tensor(tc.get("class_weights", [1.0, 30.0, 30.0, 30.0, 30.0]),
+                           device=device)
 
     out_dir = os.path.join(cfg["paths"]["output_dir"], "vae")
     os.makedirs(out_dir, exist_ok=True)
@@ -87,30 +92,30 @@ def main():
     while not done:
         for batch in loader:
             x = batch["image"].to(device).unsqueeze(2)       # [B,3,1,240,240]
-            x_mask = batch["mask"].to(device).unsqueeze(1).unsqueeze(2)  # [B,1,1,240,240]
+            # GT labels {0..4} recovered from the normalized mask.
+            labels = ((batch["mask"].to(device) + 1) / 2 * 4).round().long()  # [B,240,240]
 
             posterior = vae.encode(x).latent_dist
             z = posterior.sample()
             r_img = vae.decode(z).sample                     # [B,3,1,240,240]
 
             z_head = z if tc.get("mask_encoder_grad", False) else z.detach()
-            r_mask = head(z_head)                            # [B,1,1,240,240]
+            logits = head(z_head).squeeze(2)                 # [B,4,240,240]
+            probs = torch.softmax(logits.float(), dim=1)
 
             l_l1 = F.l1_loss(r_img, x)
             l_kl = posterior.kl().mean()
-            l_mask_w = F.l1_loss(r_mask, x_mask, reduction="none")
-            w = torch.where(x_mask > -1.0, 10.0, 1.0)
-            l_mask_w = (l_mask_w * w).mean()
-            gt01 = (x_mask > -1.0).float()
-            pr01 = ((r_mask + 1.0) / 2.0).clamp(0, 1)
-            l_dice = soft_dice(pr01, gt01)
+            l_ce = F.cross_entropy(logits, labels, weight=class_w)
+            gt01 = (labels > 0).float()
+            tumor_prob = probs[:, 1:].sum(dim=1)             # [B,240,240]
+            l_dice = soft_dice(tumor_prob, gt01)
 
             loss_img = l_l1 + tc["kl_weight"] * l_kl
             l_lpips = None
             if lpips_fn is not None:
                 l_lpips = lpips_fn(r_img.squeeze(2), x.squeeze(2)).mean()
                 loss_img = loss_img + tc["lpips_weight"] * l_lpips
-            loss_mask = tc["mask_l1_weight"] * l_mask_w + tc["mask_dice_weight"] * l_dice
+            loss_mask = tc["mask_ce_weight"] * l_ce + tc["mask_dice_weight"] * l_dice
             loss = loss_img + loss_mask
 
             opt.zero_grad(set_to_none=True)
@@ -121,7 +126,7 @@ def main():
             writer.add_scalar("loss/total", loss.item(), step)
             writer.add_scalar("loss/l1_img", l_l1.item(), step)
             writer.add_scalar("loss/kl", l_kl.item(), step)
-            writer.add_scalar("loss/l1_mask", l_mask_w.item(), step)
+            writer.add_scalar("loss/ce_mask", l_ce.item(), step)
             writer.add_scalar("loss/dice_mask", l_dice.item(), step)
             if l_lpips is not None:
                 writer.add_scalar("loss/lpips", l_lpips.item(), step)
@@ -129,27 +134,28 @@ def main():
             # Dice on tumor-bearing slices only (the scalar that actually matters).
             tum = gt01.view(gt01.shape[0], -1).sum(1) > 50
             if tum.any():
-                inter = (pr01[tum] * gt01[tum]).sum()
+                inter = (tumor_prob[tum] * gt01[tum]).sum()
                 writer.add_scalar("loss/dice_tumor", float(
-                    1.0 - (2 * inter + 1.0) / (pr01[tum].sum() + gt01[tum].sum() + 1.0)), step)
+                    1.0 - (2 * inter + 1.0) / (tumor_prob[tum].sum() + gt01[tum].sum() + 1.0)), step)
 
             if step % log_img_every == 0:
                 with torch.no_grad():
                     fx = fixed_item["image"].to(device).unsqueeze(0).unsqueeze(2)
-                    fm = fixed_item["mask"].to(device).unsqueeze(0).unsqueeze(0).unsqueeze(2)
+                    fm = fixed_item["mask"].to(device).unsqueeze(0)
                     zf = vae.encode(fx).latent_dist.mode()
                     rf_img = vae.decode(zf).sample
-                    rf_mask = head(zf)
+                    rf_lbl = head.labels(zf)                    # [1,1,240,240] argmax
                 top = make_grid([slice_panel(fx[0, i, 0]) for i in range(3)]
-                                + [slice_panel(fm[0, 0, 0])], nrow=4, padding=2, pad_value=0.5)
+                                + [slice_panel(fm[0])], nrow=4, padding=2, pad_value=0.5)
                 bot = make_grid([slice_panel(rf_img[0, i, 0]) for i in range(3)]
-                                + [slice_panel(rf_mask[0, 0, 0])], nrow=4, padding=2, pad_value=0.5)
+                                + [slice_panel(rf_lbl[0, 0].float() / 4.0 * 2 - 1)],
+                                nrow=4, padding=2, pad_value=0.5)
                 writer.add_image("recon/input_vs_recon_fixed",
                                  make_grid([top, bot], nrow=1, padding=4, pad_value=1.0), step)
 
             if step % tc["log_every"] == 0:
                 print(f"step {step:6d} | loss {loss.item():.4f} | img {l_l1.item():.4f} "
-                      f"| mask {l_mask_w.item():.4f} | dice {l_dice.item():.4f} "
+                      f"| ce {l_ce.item():.4f} | dice {l_dice.item():.4f} "
                       f"| kl {l_kl.item():.2f} | {time.time()-t0:.0f}s")
             if step % tc["save_every"] == 0 or step >= tc["max_steps"]:
                 torch.save({"vae": vae.state_dict(), "mask_head": head.state_dict()},

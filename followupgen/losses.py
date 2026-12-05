@@ -34,12 +34,12 @@ class LossBundle:
                 m.eval()
 
     def decode_mask01(self, latent_scaled: torch.Tensor) -> torch.Tensor:
-        """Latent (scaled) [B,16,30,30] -> predicted mask prob [B,240,240].
+        """Latent (scaled) [B,16,30,30] -> predicted tumor prob [B,240,240].
 
         Gradient flows to the latent; mask head weights stay frozen.
         """
         z = (latent_scaled / self.scaling_factor).unsqueeze(2)
-        return ((self.mask_head(z).squeeze(2).float() + 1.0) / 2.0).clamp(0, 1)
+        return self.mask_head.tumor_prob(z).squeeze(2).float()
 
     def __call__(self, pred_v, target_v, pred_x0, gt_x0, last_hist_x0,
                  gt_mask, last_hist_mask, step: int = 0):
