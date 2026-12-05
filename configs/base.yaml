@@ -40,6 +40,7 @@ vae:
     mask_l1_weight: 5.0
     mask_dice_weight: 2.0
     log_every: 20
+    log_images_every: 200     # TensorBoard image panels (0 = off)
     save_every: 1000
 
 dit:
@@ -60,6 +61,7 @@ dit:
     grad_accum: 1
     ckpt_every: 500
     log_every: 10
+    log_images_every: 100     # TensorBoard decoded pred-vs-GT panels (0 = off)
     seed: 1024
     zero_stage: 2
     gradient_checkpoint: true
@@ -87,6 +89,7 @@ grpo:
   lr: 1.0e-5
   clip_eps: 0.2
   kl_beta: 0.0                # >0 would need a frozen reference DiT (extra 26GB VRAM)
+  log_images_every: 10        # TensorBoard rollout panels (0 = off)
   reward:
     w_mae: 1.0
     w_dice: 2.0

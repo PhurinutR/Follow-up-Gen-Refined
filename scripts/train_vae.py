@@ -13,12 +13,15 @@ import time
 import torch
 import torch.nn.functional as F
 from torch.utils.data import DataLoader
+from torch.utils.tensorboard import SummaryWriter
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from followupgen.config import config_argparser, load_config
 from followupgen.data.dataset import VAESliceDataset, read_jsonl
+from followupgen.logging_utils import slice_panel, vae_panel
 from followupgen.model import build_4ch_vae
+from torchvision.utils import make_grid
 
 
 def soft_dice(pred01: torch.Tensor, gt01: torch.Tensor, eps: float = 1.0) -> torch.Tensor:
@@ -56,6 +59,8 @@ def main():
 
     out_dir = os.path.join(cfg["paths"]["output_dir"], "vae")
     os.makedirs(out_dir, exist_ok=True)
+    writer = SummaryWriter(os.path.join(out_dir, "tb"))
+    log_img_every = tc.get("log_images_every", 200)
 
     step = 0
     t0 = time.time()
@@ -83,14 +88,32 @@ def main():
 
             loss = (l_l1 + tc["mask_l1_weight"] * l_mask + tc["mask_dice_weight"] * l_dice
                     + tc["kl_weight"] * l_kl)
+            l_lpips = None
             if lpips_fn is not None:
-                loss = loss + tc["lpips_weight"] * lpips_fn(
-                    r_img.squeeze(2), x_img.squeeze(2)).mean()
+                l_lpips = lpips_fn(r_img.squeeze(2), x_img.squeeze(2)).mean()
+                loss = loss + tc["lpips_weight"] * l_lpips
 
             opt.zero_grad(set_to_none=True)
             loss.backward()
             opt.step()
             step += 1
+
+            writer.add_scalar("loss/total", loss.item(), step)
+            writer.add_scalar("loss/l1_img", l_l1.item(), step)
+            writer.add_scalar("loss/l1_mask", l_mask.item(), step)
+            writer.add_scalar("loss/dice_mask", l_dice.item(), step)
+            writer.add_scalar("loss/kl", l_kl.item(), step)
+            if l_lpips is not None:
+                writer.add_scalar("loss/lpips", l_lpips.item(), step)
+            writer.add_scalar("lr", opt.param_groups[0]["lr"], step)
+
+            if step % log_img_every == 0:
+                # Top row: input (t1c|t1n|t2f) + GT mask. Bottom: recon (3ch + mask).
+                top = make_grid([slice_panel(x[0, i, 0]) for i in range(3)]
+                                + [slice_panel(x_mask[0, 0, 0])], nrow=4, padding=2, pad_value=0.5)
+                bot = vae_panel(recon[0, :, 0])
+                writer.add_image("recon/input_vs_recon", make_grid([top, bot], nrow=1,
+                                 padding=4, pad_value=1.0), step)
 
             if step % tc["log_every"] == 0:
                 print(f"step {step:6d} | loss {loss.item():.4f} | l1 {l_l1.item():.4f} "
@@ -102,7 +125,8 @@ def main():
                 done = True
                 break
 
-    print(f"Done. Final checkpoint: {out_dir}/vae_4ch_step{step}.pt")
+    writer.close()
+    print(f"Done. Final checkpoint: {out_dir}/vae_4ch_step{step}.pt | TensorBoard: {out_dir}/tb")
 
 
 if __name__ == "__main__":

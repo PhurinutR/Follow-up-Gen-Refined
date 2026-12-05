@@ -365,6 +365,20 @@ python scripts/predict.py   --override dit.lora_ckpt=<ckpt>  # 4-channel NIfTI o
 python scripts/evaluate.py  --override dit.lora_ckpt=<ckpt>  # metrics CSV
 ```
 
+### TensorBoard logging
+
+All three training stages log scalars **and decoded image panels**:
+
+```bash
+tensorboard --logdir checkpoints   # vae/tb, dit_lora/tb, grpo/tb
+```
+
+| Stage | Scalars | Images (frequency configurable) |
+|---|---|---|
+| VAE | `loss/{total,l1_img,l1_mask,dice_mask,kl,lpips}`, `lr` | `recon/input_vs_recon`: input (t1c\|t1n\|t2f\|GT mask) over reconstruction (`vae.train.log_images_every`) |
+| DiT | `lr`, `loss/{flow,copy,grad,traj_dice,traj_vol,total}` | `sample/pred_vs_gt`: decoded prediction over GT, `sample/last_history` (`dit.train.log_images_every`) |
+| GRPO | `reward/{mean,std}`, `loss`, `reward_parts/{mae,dice,anticopy,traj}` | `rollouts/pred_rows_gt_last`: one row per rollout + GT row (`grpo.log_images_every`) |
+
 ## 11. Ablations (`configs/ablations/*.yaml`)
 
 Each preset inherits `base.yaml`; retrain from the same base checkpoint + seed, then

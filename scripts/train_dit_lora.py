@@ -20,11 +20,14 @@ import numpy as np
 import torch
 from PIL import Image
 from torch.utils.data import DataLoader
+from torch.utils.tensorboard import SummaryWriter
+from torchvision.utils import make_grid
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from followupgen.config import config_argparser, load_config
 from followupgen.data.dataset import LatentSequenceDataset
+from followupgen.logging_utils import slice_panel, vae_panel
 from followupgen.losses import LossBundle
 from followupgen.model import build_4ch_vae, build_dit, inject_lora, save_lora_kohya
 from followupgen.rope import build_rope_freqs
@@ -83,13 +86,18 @@ def main():
     conditioner = TextConditioner(cfg, device=device)
 
     vae = None
-    if cfg["losses"].get("w_traj_dice", 0) > 0 or cfg["losses"].get("w_traj_vol", 0) > 0:
+    need_vae = (cfg["losses"].get("w_traj_dice", 0) > 0 or cfg["losses"].get("w_traj_vol", 0) > 0
+                or tc.get("log_images_every", 0) > 0)
+    if need_vae:
         vae, _, _ = build_4ch_vae(cfg, device=device, trainable=False)
         vae = vae.to(torch.float16)
     loss_fn = LossBundle(cfg, vae=vae, scaling_factor=VAE_SCALING, device=device)
 
     opt = torch.optim.AdamW((p for p in model.parameters() if p.requires_grad),
                             lr=tc["lr"], weight_decay=0.0)
+
+    writer = SummaryWriter(os.path.join(out_dir, "tb"))
+    log_img_every = tc.get("log_images_every", 100)
 
     grid = LAT_H // PATCH  # 15
     step = 0
@@ -148,6 +156,24 @@ def main():
             opt.step()
             step += 1
 
+            writer.add_scalar("lr", lr, step)
+            for k, v in terms.items():
+                writer.add_scalar(f"loss/{k}", v, step)
+
+            if log_img_every and step % log_img_every == 0 and vae is not None:
+                with torch.no_grad():
+                    z_p = (pred_x0 / VAE_SCALING).to(vae.dtype).unsqueeze(2)
+                    r_pred = vae.decode(z_p, return_dict=False)[0][0, :, 0]   # [4,240,240]
+                    z_g = (x1 / VAE_SCALING).to(vae.dtype).unsqueeze(2)
+                    r_gt = vae.decode(z_g, return_dict=False)[0][0, :, 0]
+                    hist_img = torch.from_numpy(
+                        batch["last_hist_img"][0].numpy()).to(device)          # [3,240,240]
+                    top = make_grid([slice_panel(hist_img[i]) for i in range(3)],
+                                    nrow=4, padding=2, pad_value=0.5)
+                    writer.add_image("sample/last_history", top, step)
+                    writer.add_image("sample/pred_vs_gt", make_grid(
+                        [vae_panel(r_pred), vae_panel(r_gt)], nrow=1, padding=4, pad_value=1.0), step)
+
             if step % tc["log_every"] == 0:
                 print(f"step {step:6d} | lr {lr:.2e} | " +
                       " ".join(f"{k} {v:.4f}" for k, v in terms.items()) +
@@ -162,7 +188,8 @@ def main():
                 done = True
                 break
 
-    print("Training finished.")
+    writer.close()
+    print(f"Training finished. TensorBoard: {out_dir}/tb")
 
 
 if __name__ == "__main__":

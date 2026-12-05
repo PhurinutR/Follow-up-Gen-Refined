@@ -16,6 +16,7 @@ import time
 import numpy as np
 import torch
 from torch.utils.data import DataLoader
+from torch.utils.tensorboard import SummaryWriter
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -23,6 +24,7 @@ from predict import load_dit_with_lora  # scripts/ is on sys.path
 from followupgen.config import config_argparser, load_config
 from followupgen.data.dataset import LatentSequenceDataset
 from followupgen.grpo import rollout_rewards
+from followupgen.logging_utils import rollout_panel, vae_panel
 from followupgen.model import build_4ch_vae, save_lora_kohya
 from followupgen.sampling import build_conditioning, sample_target_stochastic
 from followupgen.textenc import TextConditioner
@@ -46,6 +48,8 @@ def main():
 
     out_dir = os.path.join(cfg["paths"]["output_dir"], "grpo")
     os.makedirs(out_dir, exist_ok=True)
+    writer = SummaryWriter(os.path.join(out_dir, "tb"))
+    log_img_every = gc.get("log_images_every", 10)
 
     dataset = LatentSequenceDataset(
         cfg["data"]["manifest_train"], cfg["data"]["latent_root"],
@@ -94,7 +98,8 @@ def main():
                 pred_vol = decode_vol(vae, x0)
                 r, parts = rollout_rewards(pred_vol, gt_img, gt_mask, last_img, last_mask,
                                            gc["reward"])
-                rollouts.append({"noises": noises, "old_lps": lps, "reward": r, "parts": parts})
+                rollouts.append({"noises": noises, "old_lps": lps, "reward": r,
+                                 "parts": parts, "pred_vol": pred_vol})
 
             rewards = torch.tensor([r_["reward"] for r_ in rollouts], device=device)
             adv = (rewards - rewards.mean()) / (rewards.std() + 1e-8)
@@ -118,6 +123,17 @@ def main():
             step += 1
 
             r_mean = rewards.mean().item()
+            writer.add_scalar("reward/mean", r_mean, step)
+            writer.add_scalar("reward/std", rewards.std().item(), step)
+            writer.add_scalar("loss", loss_acc, step)
+            for name in rollouts[0]["parts"]:
+                writer.add_scalar(f"reward_parts/{name}",
+                                  np.mean([ro["parts"][name] for ro in rollouts]), step)
+            if step % log_img_every == 0:
+                # One row per rollout (t1c|t1n|t2f|mask), last row = GT.
+                gt_vol4 = torch.cat([gt_img, (gt_mask / 3.0 * 2 - 1).unsqueeze(0)], 0)
+                writer.add_image("rollouts/pred_rows_gt_last",
+                                 rollout_panel([ro["pred_vol"] for ro in rollouts] + [gt_vol4]), step)
             if step % 1 == 0:
                 print(f"iter {step:4d} | reward {r_mean:.4f} | adv_std {adv.std().item():.3f} "
                       f"| loss {loss_acc:.4f} | parts {rollouts[0]['parts']} | {time.time()-t0:.0f}s")
@@ -130,7 +146,8 @@ def main():
                 done = True
                 break
 
-    print("GRPO finished.")
+    writer.close()
+    print(f"GRPO finished. TensorBoard: {out_dir}/tb")
 
 
 if __name__ == "__main__":
