@@ -355,6 +355,7 @@ print(torch.__version__, torch.cuda.is_available(), flash_attn.__version__)"
 
 ## 10. Quickstart
 
+```bash
 python scripts/prepare_dataset.py        # manifests + 20-patient test split
 python scripts/train_vae.py              # then set vae.ckpt in the config
 python scripts/extract_latents.py        # latent dataset
