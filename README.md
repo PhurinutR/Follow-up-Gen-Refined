@@ -332,7 +332,6 @@ conda deactivate && conda activate HunyuanVideo-I2V   # re-activate to apply
 # 6. This repo's extra packages
 pip install -r requirements-add.txt
 pip install "numpy==1.24.4" "scipy==1.11.4"   # keep numpy<2 (opencv compat)
-
 # 7. Pretrained weights (~50 GB, into ../HunyuanVideo-I2V/ckpts)
 cd ../HunyuanVideo-I2V
 huggingface-cli download tencent/HunyuanVideo-I2V --local-dir ./ckpts
