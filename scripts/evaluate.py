@@ -22,7 +22,7 @@ from predict import load_dit_with_lora, load_sequence_inputs
 from followupgen.config import config_argparser, load_config
 from followupgen.data.dataset import read_jsonl
 from followupgen.metrics import MetricsCalculator, top_k_tumor_slices, copy_gap
-from followupgen.model import build_4ch_vae
+from followupgen.model import build_4ch_vae, build_mask_head, decode_4ch
 from followupgen.sampling import build_conditioning, sample_target
 from followupgen.textenc import TextConditioner
 
@@ -44,6 +44,7 @@ def main():
     conditioner = TextConditioner(cfg, device=device)
     vae, _, _ = build_4ch_vae(cfg, device=device, trainable=False)
     vae = vae.to(torch.float16)
+    head = build_mask_head(cfg, device=device, trainable=False)
     calc = MetricsCalculator(device=device)
 
     out_dir = cfg["paths"]["results_dir"]
@@ -66,8 +67,7 @@ def main():
             cond = build_conditioning(conditioner, prompt, np.asarray(imgs[s]), cfg)
             x0 = sample_target(model, cond, hist_t[s:s + 1].to(dtype), days, cfg,
                                seed=ic["seed"], n_steps=ic["infer_steps"], shift=ic["flow_shift"])
-            z = (x0 / VAE_SCALING).to(vae.dtype).unsqueeze(2)
-            pred = vae.decode(z, return_dict=False)[0].squeeze(2)[0].float()  # [4,240,240]
+            pred = decode_4ch(vae, head, x0, VAE_SCALING)[0].float()  # [4,240,240]
 
             gt_img = torch.from_numpy(np.asarray(imgs[s]).astype(np.float32) / 127.5 - 1.0).to(device)
             last_imgs = np.load(os.path.join(cfg["data"]["latent_root"], pid,

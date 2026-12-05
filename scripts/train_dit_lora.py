@@ -29,7 +29,8 @@ from followupgen.config import config_argparser, load_config
 from followupgen.data.dataset import LatentSequenceDataset
 from followupgen.logging_utils import slice_panel, vae_panel
 from followupgen.losses import LossBundle
-from followupgen.model import build_4ch_vae, build_dit, inject_lora, save_lora_kohya
+from followupgen.model import (build_4ch_vae, build_dit, build_mask_head, decode_4ch,
+                               inject_lora, save_lora_kohya)
 from followupgen.rope import build_rope_freqs
 from followupgen.textenc import TextConditioner
 
@@ -86,12 +87,14 @@ def main():
     conditioner = TextConditioner(cfg, device=device)
 
     vae = None
+    head = None
     need_vae = (cfg["losses"].get("w_traj_dice", 0) > 0 or cfg["losses"].get("w_traj_vol", 0) > 0
                 or tc.get("log_images_every", 0) > 0)
     if need_vae:
         vae, _, _ = build_4ch_vae(cfg, device=device, trainable=False)
         vae = vae.to(torch.float16)
-    loss_fn = LossBundle(cfg, vae=vae, scaling_factor=VAE_SCALING, device=device)
+        head = build_mask_head(cfg, device=device, trainable=False)
+    loss_fn = LossBundle(cfg, vae=vae, mask_head=head, scaling_factor=VAE_SCALING, device=device)
 
     opt = torch.optim.AdamW((p for p in model.parameters() if p.requires_grad),
                             lr=tc["lr"], weight_decay=0.0)
@@ -162,10 +165,8 @@ def main():
 
             if log_img_every and step % log_img_every == 0 and vae is not None:
                 with torch.no_grad():
-                    z_p = (pred_x0 / VAE_SCALING).to(vae.dtype).unsqueeze(2)
-                    r_pred = vae.decode(z_p, return_dict=False)[0][0, :, 0]   # [4,240,240]
-                    z_g = (x1 / VAE_SCALING).to(vae.dtype).unsqueeze(2)
-                    r_gt = vae.decode(z_g, return_dict=False)[0][0, :, 0]
+                    r_pred = decode_4ch(vae, head, pred_x0, VAE_SCALING)[0]    # [4,240,240]
+                    r_gt = decode_4ch(vae, head, x1, VAE_SCALING)[0]
                     hist_img = torch.from_numpy(
                         batch["last_hist_img"][0].numpy()).to(device)          # [3,240,240]
                     top = make_grid([slice_panel(hist_img[i]) for i in range(3)],

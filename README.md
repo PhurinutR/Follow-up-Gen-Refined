@@ -52,14 +52,16 @@ history slices [T,3,240,240]          prompt text          most-recent slice (RG
         ▼
   Euler sampling (t: 1→0) → latent x̂₀ [16,30,30]
         ▼
-  VAE decoder (16→4ch) → [4,240,240] (3 modalities + mask)
+  VAE decoder (16→3ch images) + MaskHead (latent → mask)
+        → [4,240,240] (3 modalities + mask)
 ```
 
 Components:
 
 | Component | Weights | Role |
 |---|---|---|
-| VAE (causal 3D, image mode) | `hunyuan-video-i2v-720p/vae/pytorch_model.pt`, fine-tuned | encode 3ch → 16ch latent; decode latent → 4ch |
+| VAE (causal 3D, image mode) | `hunyuan-video-i2v-720p/vae/pytorch_model.pt`, fine-tuned | encode 3ch → 16ch latent; decode latent → 3ch images |
+| MaskHead (conv net) | trained from scratch | decode 16ch latent → tumor mask |
 | MLLM (llava-llama-3-8b) | `text_encoder_i2v/` | encodes prompt + most-recent history slice |
 | CLIP ViT-L | `text_encoder_2/` | pooled 768-dim prompt embedding for modulation |
 | DiT (HYVideo-T/2) | `hunyuan-video-i2v-720p/transformers/mp_rank_00_model_states.pt` + LoRA | denoises frame T |
@@ -143,28 +145,37 @@ prompt diversity is consistent between stages.
 
 ---
 
-## 5. VAE fine-tuning (`scripts/train_vae.py`)
+## 5. VAE fine-tuning + mask head (`scripts/train_vae.py`)
 
-The pretrained causal 3D VAE is used in **image mode** (T=1 — no temporal compression;
-1 timepoint = 1 latent frame). Encoder input stays 3-channel (t1c/t1n/t2f); the decoder
-head conv is expanded 3→4 (mask channel initialized as 0.1× channel 0):
+Design: the pretrained causal 3D VAE handles only the 3 image modalities in
+**image mode** (T=1 — no temporal compression; 1 timepoint = 1 latent frame),
+and a separate small **MaskHead** (conv net on the 30×30 latent grid) predicts
+the tumor mask from the latent. The mask loss is detached from the encoder
+(`vae.train.mask_encoder_grad: false`), so mask training can never corrupt the
+image latent — this decouples reconstruction (deterministic) from segmentation
+(non-deterministic).
 
 ```
 encode: [B,3,1,240,240] → z ~ q(z|x), z ∈ [B,16,1,30,30]
-decode: z → [B,4,1,240,240]  (3 recon + mask)
+decode: z → [B,3,1,240,240]                    (image reconstruction)
+mask:   MaskHead(z.detach()) → [B,1,1,240,240] (normalized to [-1,1])
 ```
 
-Loss (weights in `cfg['vae']['train']`):
+Losses (weights in `cfg['vae']['train']`):
 
 ```
-L_VAE = L1(r_img, x_img)                      # image reconstruction
-      + λ_lpips · LPIPS(r_img, x_img)         # perceptual (VGG)
-      + λ_mask  · weighted L1(r_mask, x_mask) # ×10 weight inside tumor voxels
-      + λ_dice  · SoftDice(p_mask, 1{tumor})  # p_mask = clamp((r_mask+1)/2, 0, 1)
-      + λ_kl    · KL(q(z|x) ‖ N(0,I))
+L_img  = L1(r_img, x_img) + λ_lpips·LPIPS + λ_kl·KL
+L_mask = λ_mask · weighted L1(r_mask, x_mask)   # ×10 inside tumor voxels
+       + λ_dice · SoftDice(p_mask, 1{tumor})
+L_VAE  = L_img + L_mask
 ```
 
-After training, set `vae.ckpt` to the checkpoint and run latent extraction
+A combined `{'vae','mask_head'}` checkpoint is saved as `vae_mask_step<N>.pt`;
+set `vae.ckpt` to it. TensorBoard logs scalars per loss term, a
+**tumor-slices-only Dice** scalar, and a **fixed reference slice** panel (same
+slice every time) so reconstruction progress is comparable across steps.
+
+After training, run latent extraction
 (`scripts/extract_latents.py`): per (patient, timepoint) it writes
 `latents.npy [155,16,30,30]` (fp16, mode of the posterior), `masks.npy` (uint8 labels),
 `imgs.npy` (uint8 RGB = t1c/t1n/t2f for the MLLM), `scales.json`.
@@ -225,15 +236,15 @@ Anti-copy bundle (each weight can be 0 → off):
 ```
 L_copy = mean( ReLU( ‖x₁ − z_{T-1}‖ − ‖x̂₀ − z_{T-1}‖ ) )   # no closer than GT is
 L_grad = L1(∇x̂₀, ∇x₁)                  # spatial finite differences (anti-blur)
-L_dice = SoftDice( dec(x̂₀)_mask, mask_gt )                 # decoded mask channel
+L_dice = SoftDice( MaskHead(x̂₀), mask_gt )                 # latent -> mask head
 L_vol  = mean( |ΔV̂ − ΔV_gt| / (V_gt + V_hist + 0.01) )     # volumes as slice-area
          ΔV = V_T − V_{T-1}                                  fractions
 L      = w_flow·L_flow + w_copy·L_copy + w_grad·L_grad
        + w_traj_dice·L_dice + w_traj_vol·L_vol
 ```
 
-The trajectory terms decode the predicted latent with the frozen VAE (gradient flows to
-the latent, VAE weights frozen).
+The trajectory terms decode the predicted latent with the frozen MaskHead
+(gradient flows to the latent, head weights frozen).
 
 Training: LoRA rank 64 on attention/MLP projections of the frozen bf16 base (326.6M
 trainable params, same target modules as the original repo), AdamW, cosine schedule with
@@ -276,8 +287,9 @@ ablation.
 ## 8. Inference & evaluation
 
 `scripts/predict.py`: Euler sampling on frame T only (history re-concatenated clean
-every step), σ schedule = SD3-shifted linspace(1→0), `x ← x + Δσ·v̂`; VAE decode,
-inverse normalization, 4 NIfTI volumes per case.
+every step), σ schedule = SD3-shifted linspace(1→0), `x ← x + Δσ·v̂`; decode with
+`decode_4ch` (VAE for images + MaskHead for the mask), inverse normalization,
+4 NIfTI volumes per case.
 
 `scripts/evaluate.py`: **TaDiff-Net-parity metrics** (`followupgen/metrics.py`) on the
 **top-3 tumor slices** per case:
@@ -375,7 +387,7 @@ tensorboard --logdir checkpoints   # vae/tb, dit_lora/tb, grpo/tb
 
 | Stage | Scalars | Images (frequency configurable) |
 |---|---|---|
-| VAE | `loss/{total,l1_img,l1_mask,dice_mask,kl,lpips}`, `lr` | `recon/input_vs_recon`: input (t1c\|t1n\|t2f\|GT mask) over reconstruction (`vae.train.log_images_every`) |
+| VAE | `loss/{total,l1_img,l1_mask,dice_mask,dice_tumor,kl,lpips}`, `lr` | `recon/input_vs_recon_fixed`: fixed reference slice, input (t1c\|t1n\|t2f\|GT mask) over recon (`vae.train.log_images_every`) |
 | DiT | `lr`, `loss/{flow,copy,grad,traj_dice,traj_vol,total}` | `sample/pred_vs_gt`: decoded prediction over GT, `sample/last_history` (`dit.train.log_images_every`) |
 | GRPO | `reward/{mean,std}`, `loss`, `reward_parts/{mae,dice,anticopy,traj}` | `rollouts/pred_rows_gt_last`: one row per rollout + GT row (`grpo.log_images_every`) |
 

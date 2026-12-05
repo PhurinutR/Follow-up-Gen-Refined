@@ -18,7 +18,8 @@ from followupgen.config import config_argparser, load_config
 from followupgen.data.dataset import read_jsonl
 from followupgen.data.mri_io import (MODALITIES, denormalize_image, denormalize_mask,
                                      MASK_MAX_LABEL)
-from followupgen.model import build_4ch_vae, build_dit, inject_lora, load_lora_kohya
+from followupgen.model import (build_4ch_vae, build_dit, build_mask_head, decode_4ch,
+                               inject_lora, load_lora_kohya)
 from followupgen.sampling import build_conditioning, sample_target
 from followupgen.textenc import TextConditioner
 
@@ -57,10 +58,10 @@ def load_sequence_inputs(cfg, entry):
 
 
 @torch.no_grad()
-def predict_sequence(cfg, model, conditioner, vae, entry, slice_indices=None, seed=0,
+def predict_sequence(cfg, model, conditioner, vae, head, entry, slice_indices=None, seed=0,
                      n_steps=None, device="cuda"):
     """Predict all requested slices of the target frame. Returns [4,240,240,155] volume
-    with NaN for unpredicted slices, plus the GT target volume for reference."""
+    with NaN for unpredicted slices."""
     n_steps = n_steps or cfg["inference"]["infer_steps"]
     shift = cfg["inference"]["flow_shift"]
     hist, imgs, days, prompt, scales = load_sequence_inputs(cfg, entry)
@@ -75,8 +76,7 @@ def predict_sequence(cfg, model, conditioner, vae, entry, slice_indices=None, se
         cond = build_conditioning(conditioner, prompt, np.asarray(imgs[s]), cfg)
         h = hist_t[s:s + 1].to(torch.bfloat16 if cfg["dit"]["precision"] == "bf16" else torch.float16)
         x0 = sample_target(model, cond, h, days, cfg, seed=seed, n_steps=n_steps, shift=shift)
-        z = (x0 / VAE_SCALING).to(vae.dtype).unsqueeze(2)
-        recon = vae.decode(z, return_dict=False)[0].squeeze(2)[0].float().cpu().numpy()  # [4,240,240]
+        recon = decode_4ch(vae, head, x0, VAE_SCALING)[0].float().cpu().numpy()  # [4,240,240]
         pred_vol[:, :, :, s] = recon
     return pred_vol, scales
 
@@ -114,13 +114,14 @@ def main():
     conditioner = TextConditioner(cfg, device=device)
     vae, _, _ = build_4ch_vae(cfg, device=device, trainable=False)
     vae = vae.to(torch.float16)
+    head = build_mask_head(cfg, device=device, trainable=False)
 
     for entry in entries:
         pid, tgt_tp = entry["patient_id"], entry["timepoints"][entry["target_idx"]]
         out_dir = os.path.join(cfg["paths"]["results_dir"], f"{pid}_{tgt_tp}")
         os.makedirs(out_dir, exist_ok=True)
         idx = range(0, cfg["data"]["n_slices"], stride)
-        pred_vol, scales = predict_sequence(cfg, model, conditioner, vae, entry,
+        pred_vol, scales = predict_sequence(cfg, model, conditioner, vae, head, entry,
                                             slice_indices=idx,
                                             seed=cfg["inference"]["seed"],
                                             device=device)

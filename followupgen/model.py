@@ -66,10 +66,11 @@ def expand_conv3d_out_channels(conv: nn.Module, new_out: int) -> nn.Module:
 
 
 def build_4ch_vae(cfg: dict, device="cuda", trainable: bool = False):
-    """Load the pretrained causal 3D VAE; encoder stays 3-channel (t1c,t1n,t2f),
-    decoder head expands 3->4 channels (adds the tumor-mask output channel).
+    """Load the pretrained causal 3D VAE (3ch in, 3ch out — image channels only).
 
-    If cfg['vae']['ckpt'] points to a fine-tuned checkpoint, load it instead.
+    Kept under the old name for backward compatibility; the mask output is
+    produced by a separate MaskHead (see build_mask_head / decode_4ch).
+    Loads cfg['vae']['ckpt'] (combined {'vae','mask_head'} file) if set.
     """
     vc = cfg["vae"]
     vae, vae_path, s_ratio, t_ratio = load_vae(
@@ -77,18 +78,68 @@ def build_4ch_vae(cfg: dict, device="cuda", trainable: bool = False):
         vae_path=f"{cfg['paths']['model_base']}/hunyuan-video-i2v-720p/vae",
         device=device,
     )
-    n_in, n_out = vc["in_channels"], vc["out_channels"]
-    vae.encoder.conv_in = expand_conv3d_in_channels(vae.encoder.conv_in, n_in)
-    vae.decoder.conv_out = expand_conv3d_out_channels(vae.decoder.conv_out, n_out)
     if vc.get("ckpt"):
         state = torch.load(vc["ckpt"], map_location=device)
-        vae.load_state_dict(state if "state_dict" not in state else state["state_dict"])
-    vae.config["in_channels"] = n_in
-    vae.config["out_channels"] = n_out
+        vae.load_state_dict(state["vae"] if "vae" in state else state)
     vae.requires_grad_(trainable)
     if trainable:
         vae.train()
     return vae, s_ratio, t_ratio
+
+
+class MaskHead(nn.Module):
+    """Small conv head: VAE latent z [B,16,1,30,30] -> normalized mask [B,1,1,240,240].
+
+    A 4x4 conv upsamples the 30x30 latent to the 240x240 pixel grid, then a
+    refinement block. Trained with weighted L1 + soft-Dice; detached from the
+    encoder by default so the image latent is never corrupted by mask loss.
+    """
+
+    def __init__(self, in_ch: int = 16, hidden: int = 64):
+        super().__init__()
+        self.body = nn.Sequential(
+            nn.Conv2d(in_ch, hidden, 3, padding=1),
+            nn.GroupNorm(8, hidden),
+            nn.SiLU(),
+            nn.Conv2d(hidden, hidden, 3, padding=1),
+            nn.GroupNorm(8, hidden),
+            nn.SiLU(),
+            nn.ConvTranspose2d(hidden, hidden // 2, 4, stride=2, padding=1),   # 30->60
+            nn.GroupNorm(4, hidden // 2),
+            nn.SiLU(),
+            nn.ConvTranspose2d(hidden // 2, hidden // 4, 4, stride=2, padding=1),  # 60->120
+            nn.GroupNorm(2, hidden // 4),
+            nn.SiLU(),
+            nn.ConvTranspose2d(hidden // 4, hidden // 4, 4, stride=2, padding=1),   # 120->240
+            nn.SiLU(),
+            nn.Conv2d(hidden // 4, 1, 1),
+        )
+
+    def forward(self, z: torch.Tensor) -> torch.Tensor:
+        """z: [B,16,1,30,30] (raw, unscaled) -> mask [B,1,1,240,240] in [-1,1]."""
+        out = self.body(z.squeeze(2).float()).unsqueeze(2)
+        return out.clamp(-1, 1)
+
+
+def build_mask_head(cfg: dict, device="cuda", trainable: bool = False):
+    """Create the MaskHead; loads cfg['vae']['ckpt']['mask_head'] if set."""
+    head = MaskHead(in_ch=cfg["vae"]["latent_channels"]).to(device)
+    if cfg["vae"].get("ckpt"):
+        state = torch.load(cfg["vae"]["ckpt"], map_location=device)
+        if "mask_head" in state:
+            head.load_state_dict(state["mask_head"])
+    head.requires_grad_(trainable)
+    if trainable:
+        head.train()
+    return head
+
+
+def decode_4ch(vae, mask_head, latent_scaled, scaling_factor=0.476986):
+    """Scaled DiT latent [B,16,30,30] -> [B,4,240,240] (3 image ch + mask, [-1,1])."""
+    z = (latent_scaled / scaling_factor).to(vae.dtype).unsqueeze(2)
+    img = vae.decode(z, return_dict=False)[0].squeeze(2)          # [B,3,240,240]
+    mask = mask_head(z).squeeze(2).to(img.dtype)                  # [B,1,240,240]
+    return torch.cat([img, mask], dim=1)
 
 
 class _DotDict(dict):

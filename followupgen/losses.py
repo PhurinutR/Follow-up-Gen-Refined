@@ -20,24 +20,26 @@ def soft_dice_from_mask01(pred01: torch.Tensor, gt01: torch.Tensor, eps: float =
 
 
 class LossBundle:
-    def __init__(self, cfg: dict, vae=None, scaling_factor: float = 0.476986, device: str = "cuda"):
+    def __init__(self, cfg: dict, vae=None, mask_head=None, scaling_factor: float = 0.476986,
+                 device: str = "cuda"):
         self.w = cfg["losses"]
-        self.vae = vae                      # frozen 4-ch VAE for the trajectory terms
+        self.vae = vae                      # frozen image VAE (for image panels only)
+        self.mask_head = mask_head          # latent -> mask decoder (for trajectory terms)
         self.scaling_factor = scaling_factor
         self.device = device
         self.decode_every = int(self.w.get("traj_decode_every", 1))
-        if self.vae is not None:
-            self.vae.requires_grad_(False)
-            self.vae.eval()
+        for m in (self.vae, self.mask_head):
+            if m is not None:
+                m.requires_grad_(False)
+                m.eval()
 
     def decode_mask01(self, latent_scaled: torch.Tensor) -> torch.Tensor:
-        """Latent (scaled) [B,16,30,30] -> decoded mask channel as prob [B,240,240].
+        """Latent (scaled) [B,16,30,30] -> predicted mask prob [B,240,240].
 
-        Gradient flows to the latent; VAE weights stay frozen.
+        Gradient flows to the latent; mask head weights stay frozen.
         """
-        z = (latent_scaled / self.scaling_factor).to(self.vae.dtype).unsqueeze(2)
-        recon = self.vae.decode(z, return_dict=False)[0].squeeze(2)  # [B,4,240,240]
-        return ((recon[:, 3] + 1.0) / 2.0).clamp(0, 1)
+        z = (latent_scaled / self.scaling_factor).unsqueeze(2)
+        return ((self.mask_head(z).squeeze(2).float() + 1.0) / 2.0).clamp(0, 1)
 
     def __call__(self, pred_v, target_v, pred_x0, gt_x0, last_hist_x0,
                  gt_mask, last_hist_mask, step: int = 0):
@@ -69,7 +71,7 @@ class LossBundle:
             loss = loss + self.w["w_grad"] * l_grad
 
         do_traj = (self.w.get("w_traj_dice", 0) > 0 or self.w.get("w_traj_vol", 0) > 0) \
-            and self.vae is not None and (step % self.decode_every == 0)
+            and self.mask_head is not None and (step % self.decode_every == 0)
         if do_traj:
             pred_mask01 = self.decode_mask01(pred_x0)
             gt01 = (gt_mask > 0).float().to(pred_mask01.device)

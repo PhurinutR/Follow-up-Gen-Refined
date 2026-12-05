@@ -25,7 +25,7 @@ from followupgen.config import config_argparser, load_config
 from followupgen.data.dataset import LatentSequenceDataset
 from followupgen.grpo import rollout_rewards
 from followupgen.logging_utils import rollout_panel, vae_panel
-from followupgen.model import build_4ch_vae, save_lora_kohya
+from followupgen.model import build_4ch_vae, build_mask_head, decode_4ch, save_lora_kohya
 from followupgen.sampling import build_conditioning, sample_target_stochastic
 from followupgen.textenc import TextConditioner
 
@@ -33,9 +33,8 @@ VAE_SCALING = 0.476986
 
 
 @torch.no_grad()
-def decode_vol(vae, x0):
-    z = (x0 / VAE_SCALING).to(vae.dtype).unsqueeze(2)
-    return vae.decode(z, return_dict=False)[0].squeeze(2)[0].float()  # [4,240,240]
+def decode_vol(vae, head, x0):
+    return decode_4ch(vae, head, x0, VAE_SCALING)[0].float()  # [4,240,240]
 
 
 def main():
@@ -62,6 +61,7 @@ def main():
     conditioner = TextConditioner(cfg, device=device)
     vae, _, _ = build_4ch_vae(cfg, device=device, trainable=False)
     vae = vae.to(torch.float16)
+    head = build_mask_head(cfg, device=device, trainable=False)
 
     opt = torch.optim.AdamW((p for p in model.parameters() if p.requires_grad), lr=gc["lr"])
     lora_params = [p for p in model.parameters() if p.requires_grad]
@@ -95,7 +95,7 @@ def main():
                     model, cond, hist.to(torch.bfloat16), days, cfg,
                     seed=1000 * step + k, n_steps=S, shift=shift,
                     noise_level=gc["noise_level"], grad=False)
-                pred_vol = decode_vol(vae, x0)
+                pred_vol = decode_vol(vae, head, x0)
                 r, parts = rollout_rewards(pred_vol, gt_img, gt_mask, last_img, last_mask,
                                            gc["reward"])
                 rollouts.append({"noises": noises, "old_lps": lps, "reward": r,
