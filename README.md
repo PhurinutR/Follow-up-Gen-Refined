@@ -291,12 +291,69 @@ inverse normalization, 4 NIfTI volumes per case.
 
 ---
 
-## 9. Quickstart
+## 9. Setup from scratch
+
+Tested on Linux with a single NVIDIA A100-80GB (driver CUDA 13.2; anything ≥ 12.4
+works since PyTorch wheels bundle their own CUDA runtime). GPU memory: ≥ 60 GB
+recommended.
 
 ```bash
-conda activate HunyuanVideo-I2V          # same env (numpy<2, scipy 1.11.4)
+# 0. Miniconda (skip if you already have conda)
+wget https://repo.anaconda.com/miniconda/Miniconda3-latest-Linux-x86_64.sh
+bash Miniconda3-latest-Linux-x86_64.sh -b -p $HOME/miniconda3
+source $HOME/miniconda3/etc/profile.d/conda.sh
+conda init bash   # then reopen the shell
+
+# 1. Environment
+conda create -n HunyuanVideo-I2V python=3.11.9 -y
+conda activate HunyuanVideo-I2V
+
+# 2. PyTorch 2.4.0 (cu124 wheels bundle the CUDA runtime; no system CUDA needed)
+pip install torch==2.4.0 torchvision==0.19.0 torchaudio==2.4.0 \
+    --index-url https://download.pytorch.org/whl/cu124
+
+# 3. Base pipeline dependencies (from the HunyuanVideo-I2V requirements)
+git clone https://github.com/Tencent-Hunyuan/HunyuanVideo-I2V ../HunyuanVideo-I2V
+pip install -r ../HunyuanVideo-I2V/requirements.txt
+#    NOTE: the upstream requirements pin transformers==4.48.0, which breaks the
+#    I2V LLaVA text encoder ("Image features and image tokens do not match",
+#    upstream issue #7). Use the known-good combo instead:
+pip install transformers==4.39.3 tokenizers==0.15.2
+
+# 4. flash-attn 2.6.3 as a PREBUILT wheel (compiling from source takes ~1 h;
+#    pick the wheel matching torch2.4 / cu12 / cp311 / cxx11abiFALSE):
+pip install https://github.com/Dao-AILab/flash-attention/releases/download/v2.6.3/flash_attn-2.6.3+cu123torch2.4cxx11abiFALSE-cp311-cp311-linux_x86_64.whl
+
+# 5. CUDA 12.4 toolkit inside the env (DeepSpeed import needs nvcc / CUDA_HOME)
+conda install -c nvidia cuda-toolkit=12.4 "cuda-version==12.4" -y
+conda env config vars set CUDA_HOME=$CONDA_PREFIX
+conda deactivate && conda activate HunyuanVideo-I2V   # re-activate to apply
+
+# 6. This repo's extra packages
 pip install -r requirements-add.txt
-cd /home/shadeform/Follow-up-Gen-Refined
+pip install "numpy==1.24.4" "scipy==1.11.4"   # keep numpy<2 (opencv compat)
+
+# 7. Pretrained weights (~50 GB, into ../HunyuanVideo-I2V/ckpts)
+cd ../HunyuanVideo-I2V
+huggingface-cli download tencent/HunyuanVideo-I2V --local-dir ./ckpts
+huggingface-cli download xtuner/llava-llama-3-8b-v1_1-transformers --local-dir ./ckpts/text_encoder_i2v
+huggingface-cli download openai/clip-vit-large-patch14 --local-dir ./ckpts/text_encoder_2
+cd ../Follow-up-Gen-Refined
+```
+
+If your weights live elsewhere, point `paths.model_base` in `configs/base.yaml` at the
+`ckpts` directory. Data: place `MU-Glioma-Post/` and
+`MU-Glioma-Post_ClinicalData-FINAL032025.xlsx` under `dataset/` (paths configurable via
+`data.data_root` / `data.clinical_excel`).
+
+Sanity check:
+
+```bash
+python -c "import torch, flash_attn, nibabel, openpyxl, torchmetrics, lpips; \
+print(torch.__version__, torch.cuda.is_available(), flash_attn.__version__)"
+```
+
+## 10. Quickstart
 
 python scripts/prepare_dataset.py        # manifests + 20-patient test split
 python scripts/train_vae.py              # then set vae.ckpt in the config
@@ -308,7 +365,7 @@ python scripts/predict.py   --override dit.lora_ckpt=<ckpt>  # 4-channel NIfTI o
 python scripts/evaluate.py  --override dit.lora_ckpt=<ckpt>  # metrics CSV
 ```
 
-## 10. Ablations (`configs/ablations/*.yaml`)
+## 11. Ablations (`configs/ablations/*.yaml`)
 
 Each preset inherits `base.yaml`; retrain from the same base checkpoint + seed, then
 evaluate with the same config:
@@ -325,7 +382,7 @@ Ad-hoc overrides work too: `--override losses.w_copy=0`. Suggested extra ablatio
 `vae.ckpt: null` (VAE not fine-tuned), MLLM image = first frame vs most recent, single
 modality input.
 
-## 11. Data notes & caveats
+## 12. Data notes & caveats
 
 - One 2.5D slice at a time; the same slice index is used across timepoints of a
   sequence (scans share the 240×240×155 grid).
