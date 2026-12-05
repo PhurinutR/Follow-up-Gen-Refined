@@ -1,0 +1,10 @@
+# Ablation 3: drop all treatment fields from prompts (unseen-treatment zero-shot).
+# NOTE: prompts are baked into the manifest, so re-run prepare_dataset.py with
+# this config first (it writes to the paths below), then retrain + re-evaluate.
+_base_: ../base.yaml
+prompts:
+  drop_groups: [treatment]
+data:
+  processed_dir: ./dataset/manifests_no_treatment
+  manifest_train: ./dataset/manifests_no_treatment/manifest_train.jsonl
+  manifest_test: ./dataset/manifests_no_treatment/manifest_test.jsonl

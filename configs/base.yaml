@@ -1,0 +1,102 @@
+# Follow-up-Gen base configuration.
+# Every component switch lives here (or in configs/ablations/*.yaml) so ablations
+# are pure config swaps starting from the same base checkpoint.
+
+paths:
+  # Pretrained HunyuanVideo-I2V weights are referenced in place (no copy).
+  model_base: /home/shadeform/HunyuanVideo-I2V/ckpts
+  output_dir: ./checkpoints
+  results_dir: ./results
+
+data:
+  data_root: ./dataset/MU-Glioma-Post
+  clinical_excel: ./dataset/MU-Glioma-Post_ClinicalData-FINAL032025.xlsx
+  processed_dir: ./dataset/manifests
+  manifest_train: ./dataset/manifests/manifest_train.jsonl
+  manifest_test: ./dataset/manifests/manifest_test.jsonl
+  latent_root: ./dataset/latents
+  n_slices: 155               # axial slices per scan (240x240x155)
+  n_test_patients: 20
+  split_seed: 42
+  sequence_mode: all_windows  # grow | all_windows
+  max_history: 6              # cap on history frames per sequence
+
+prompts:
+  n_variants: 3               # offline template paraphrase variants per sequence
+  drop_groups: []             # e.g. [treatment] for unseen-treatment zero-shot test
+
+vae:
+  name: 884-16c-hy
+  ckpt: null                  # null = base pretrained; set to fine-tuned ckpt for extraction/training
+  precision: fp32             # fine-tune in fp32 for stability
+  in_channels: 3              # input: t1c, t1n, t2f
+  out_channels: 4             # output: t1c, t1n, t2f + tumor mask
+  train:
+    lr: 1.0e-5
+    batch_size: 4
+    max_steps: 20000
+    kl_weight: 1.0e-6
+    lpips_weight: 0.1
+    mask_l1_weight: 5.0
+    mask_dice_weight: 2.0
+    log_every: 20
+    save_every: 1000
+
+dit:
+  model: HYVideo-T/2
+  precision: bf16
+  lora_rank: 64
+  lora_ckpt: null             # path to pytorch_lora_kohaya_weights.safetensors
+  rope_time_mode: day_offset  # day_offset | frame_index   (ablation 2)
+  day_scale: 0.05             # temporal RoPE positions = rebased_days * day_scale
+  embedded_cfg_scale: 6.0
+  flow_shift: 7.0
+  flow_reverse: true
+  train:
+    lr: 1.0e-4
+    warmup_steps: 500
+    max_steps: 5000
+    batch_size: 1
+    grad_accum: 1
+    ckpt_every: 500
+    log_every: 10
+    seed: 1024
+    zero_stage: 2
+    gradient_checkpoint: true
+
+text_encoder:
+  mode: mllm                  # mllm | clip | none        (ablation 1)
+  precision: fp16
+  text_len: 256
+  hidden_state_skip_layer: 2
+  mllm_image: last_history    # MLLM image = most recent historical frame slice
+
+losses:                       # anti-copy bundle; weight 0 disables a term (ablation 4)
+  w_flow: 1.0                 # flow-matching velocity MSE
+  w_copy: 0.5                 # copy-hinge: penalize copying last history frame beyond GT
+  w_grad: 0.2                 # latent gradient-difference (anti-blur)
+  w_traj_dice: 0.5            # decoded mask-channel soft Dice vs GT mask
+  w_traj_vol: 0.2             # tumor volume-delta consistency vs trajectory
+  traj_decode_every: 1        # decode every N steps (VAE decode of 1 slice is cheap)
+
+grpo:
+  enabled: false              # post-training stage, run via scripts/grpo_train.py
+  rollouts: 4
+  infer_steps: 20
+  noise_level: 0.3            # SDE noise scale for stochastic rollouts
+  lr: 1.0e-5
+  clip_eps: 0.2
+  kl_beta: 0.0                # >0 would need a frozen reference DiT (extra 26GB VRAM)
+  reward:
+    w_mae: 1.0
+    w_dice: 2.0
+    w_anticopy: 1.0
+    w_traj: 1.0
+
+inference:
+  infer_steps: 50
+  flow_shift: 7.0
+  seed: 0
+  use_cpu_offload: true
+  max_sequences: null         # cap # of test sequences (debug)
+  slice_stride: 1             # predict every Nth slice (debug speedup)

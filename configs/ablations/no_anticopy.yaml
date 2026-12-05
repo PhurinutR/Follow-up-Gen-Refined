@@ -1,0 +1,9 @@
+# Ablation 4: flow-matching loss only (no anti-copy bundle), no GRPO.
+_base_: ../base.yaml
+losses:
+  w_copy: 0.0
+  w_grad: 0.0
+  w_traj_dice: 0.0
+  w_traj_vol: 0.0
+grpo:
+  enabled: false

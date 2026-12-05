@@ -1,0 +1,24 @@
+# Data (large NIfTI / latents / manifests; nested dataset repo)
+dataset/
+*.nii.gz
+
+# Model checkpoints and outputs
+checkpoints/
+results/
+*.pt
+*.safetensors
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.ipynb_checkpoints/
+
+# Logs
+*.log
+log_EXP/
+
+# OS / editor
+.DS_Store
+.vscode/
+.idea/

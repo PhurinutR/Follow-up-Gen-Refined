@@ -1,0 +1,5 @@
+# Ablation 1: disable the MLLM (CLIP-only text conditioning).
+# Same base checkpoint, same seed — retrain with this config.
+_base_: ../base.yaml
+text_encoder:
+  mode: clip

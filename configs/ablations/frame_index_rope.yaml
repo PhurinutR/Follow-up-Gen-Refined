@@ -1,0 +1,4 @@
+# Ablation 2: original integer frame-index temporal RoPE (no rebased dates).
+_base_: ../base.yaml
+dit:
+  rope_time_mode: frame_index

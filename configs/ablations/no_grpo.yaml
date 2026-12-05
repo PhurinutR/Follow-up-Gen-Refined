@@ -1,0 +1,4 @@
+# Ablation 5: supervised fine-tuning only; skip the GRPO post-training stage.
+_base_: ../base.yaml
+grpo:
+  enabled: false
