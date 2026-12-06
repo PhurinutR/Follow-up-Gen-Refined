@@ -138,18 +138,22 @@ class LatentSequenceDataset(Dataset):
     """
 
     def __init__(self, manifest_path: str, latent_root: str, n_slices: int = 155,
-                 prompt_variant: str = "random", seed: int = 0):
+                 prompt_variant: str = "random", seed: int = 0, slice_stride: int = 1):
         self.entries = read_jsonl(manifest_path)
         self.latent_root = latent_root
         self.n_slices = n_slices
+        self.slice_stride = max(1, int(slice_stride))
+        self.slice_indices = list(range(0, n_slices, self.slice_stride))
         self.prompt_variant = prompt_variant
         self._rng = np.random.RandomState(seed)
 
     def __len__(self):
-        return len(self.entries) * self.n_slices
+        return len(self.entries) * len(self.slice_indices)
 
     def __getitem__(self, idx):
-        e_i, slice_i = idx // self.n_slices, idx % self.n_slices
+        n_sl = len(self.slice_indices)
+        e_i, s_i = idx // n_sl, idx % n_sl
+        slice_i = self.slice_indices[s_i]
         e = self.entries[e_i]
         pid = e["patient_id"]
         tps = e["timepoints"]

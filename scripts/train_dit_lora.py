@@ -69,7 +69,8 @@ def main():
 
     dataset = LatentSequenceDataset(
         cfg["data"]["manifest_train"],
-        cfg["data"]["latent_root"], n_slices=cfg["data"]["n_slices"], seed=tc["seed"])
+        cfg["data"]["latent_root"], n_slices=cfg["data"]["n_slices"], seed=tc["seed"],
+        slice_stride=cfg["data"].get("slice_stride", 1))
     loader = DataLoader(dataset, batch_size=1, shuffle=True, num_workers=4, drop_last=True)
 
     model = build_dit(cfg, device=device)

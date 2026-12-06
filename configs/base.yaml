@@ -16,6 +16,7 @@ data:
   manifest_test: ./dataset/manifests/manifest_test.jsonl
   latent_root: ./dataset/latents
   n_slices: 155               # axial slices per scan (240x240x155)
+  slice_stride: 1             # train on every Nth slice (2-3 cuts redundant adjacent slices)
   n_test_patients: 20
   split_seed: 42
   sequence_mode: all_windows  # grow | all_windows
