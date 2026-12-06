@@ -42,9 +42,19 @@ def main():
     torch.manual_seed(cfg["dit"]["train"]["seed"])
 
     manifest = read_jsonl(os.path.join(cfg["data"]["processed_dir"], "manifest_train.jsonl"))
-    dataset = VAESliceDataset(manifest, cfg["data"]["data_root"], n_slices=cfg["data"]["n_slices"])
-    loader = DataLoader(dataset, batch_size=tc["batch_size"], shuffle=False,
-                        num_workers=2, drop_last=True)
+    dataset = VAESliceDataset(manifest, cfg["data"]["data_root"],
+                              n_slices=cfg["data"]["n_slices"],
+                              tumor_slice_weight=tc.get("tumor_slice_weight", 0.0),
+                              stats_cache=os.path.join(cfg["data"]["processed_dir"],
+                                                       "tumor_slice_stats.json"))
+    if dataset.sample_weights is not None:
+        sampler = torch.utils.data.WeightedRandomSampler(
+            dataset.sample_weights, num_samples=len(dataset), replacement=True)
+        loader = DataLoader(dataset, batch_size=tc["batch_size"], sampler=sampler,
+                            num_workers=2, drop_last=True)
+    else:
+        loader = DataLoader(dataset, batch_size=tc["batch_size"], shuffle=False,
+                            num_workers=2, drop_last=True)
 
     vae, s_ratio, t_ratio = build_4ch_vae(cfg, device=device, trainable=True)
     head = build_mask_head(cfg, device=device, trainable=True)

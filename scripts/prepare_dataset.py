@@ -39,7 +39,9 @@ def scan_patients(data_root: str):
             missing = []
             for m in MODALITIES + ["mask"]:
                 suffix = "tumorMask" if m == "mask" else f"brain_{m}"
-                if not os.path.exists(os.path.join(tp_dir, f"{pid}_{tp}_{suffix}.nii.gz")):
+                fpath = os.path.join(tp_dir, f"{pid}_{tp}_{suffix}.nii.gz")
+                # A file that exists but is empty/corrupt (0 bytes) is also unusable.
+                if not os.path.exists(fpath) or os.path.getsize(fpath) == 0:
                     missing.append(m)
             if missing:
                 incomplete.append({"patient_id": pid, "timepoint": tp, "missing": missing})

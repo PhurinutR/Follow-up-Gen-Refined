@@ -50,9 +50,16 @@ class _VolumeCache:
 
 
 class VAESliceDataset(Dataset):
-    """All slices (including empty/black) of every timepoint in the manifest."""
+    """All slices (including empty/black) of every timepoint in the manifest.
 
-    def __init__(self, manifest: list, data_root: str, n_slices: int = 155):
+    tumor_slice_weight > 0 enables imbalance-aware sampling: per-slice tumor
+    voxel counts are computed once (cached to stats_cache), and sample_weights
+    gives tumor-bearing slices that much weight for a WeightedRandomSampler
+    (tumor voxels are ~1% of all voxels).
+    """
+
+    def __init__(self, manifest: list, data_root: str, n_slices: int = 155,
+                 tumor_slice_weight: float = 0.0, stats_cache: str = None):
         self.data_root = data_root
         self.n_slices = n_slices
         # (pid, timepoint) pairs, manifest is sequence-level: flatten all tps.
@@ -66,6 +73,30 @@ class VAESliceDataset(Dataset):
                     scans.append((pid, tp))
         self.scans = scans
         self._cache = _VolumeCache(capacity=1)
+        self.sample_weights = None
+        if tumor_slice_weight > 0:
+            stats = self._tumor_stats(stats_cache)
+            w = np.ones(len(self), dtype=np.float64)
+            for si, (pid, tp) in enumerate(self.scans):
+                vox = stats[f"{pid}|{tp}"]
+                for s in range(self.n_slices):
+                    if vox[s] > 0:
+                        w[si * self.n_slices + s] = tumor_slice_weight
+            self.sample_weights = torch.from_numpy(w)
+
+    def _tumor_stats(self, stats_cache):
+        if stats_cache and os.path.exists(stats_cache):
+            with open(stats_cache) as f:
+                return json.load(f)
+        stats = {}
+        for pid, tp in self.scans:
+            mask = load_nifti(scan_paths(os.path.join(self.data_root, pid), tp, pid)["mask"])
+            stats[f"{pid}|{tp}"] = (mask > 0).sum(axis=(0, 1)).tolist()
+        if stats_cache:
+            os.makedirs(os.path.dirname(stats_cache), exist_ok=True)
+            with open(stats_cache, "w") as f:
+                json.dump(stats, f)
+        return stats
 
     def __len__(self):
         return len(self.scans) * self.n_slices

@@ -38,10 +38,11 @@ vae:
     max_steps: 20000
     kl_weight: 1.0e-6
     lpips_weight: 0.1
-    mask_ce_weight: 1.0       # class-weighted cross-entropy on 4-class logits
-    mask_dice_weight: 2.0     # soft Dice on P(label>0)
+    mask_ce_weight: 1.0       # class-weighted cross-entropy on 5-class logits
+    mask_dice_weight: 5.0     # soft Dice on P(label>0) — scale-invariant, fights imbalance
     mask_lr: 1.0e-4           # mask head lr (higher than VAE lr; head is trained from scratch)
-    class_weights: [1.0, 30.0, 30.0, 30.0, 30.0]
+    class_weights: [1.0, 50.0, 50.0, 50.0, 50.0]
+    tumor_slice_weight: 10.0  # oversample tumor-bearing slices Nx (0 = off, uniform)
     mask_encoder_grad: false  # let mask loss flow into the encoder? (false = detached)
     log_every: 20
     log_images_every: 200     # TensorBoard image panels (0 = off)
