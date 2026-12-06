@@ -56,17 +56,17 @@ dit:
   rope_time_mode: day_offset  # day_offset | frame_index   (ablation 2)
   day_scale: 0.05             # temporal RoPE positions = rebased_days * day_scale
   embedded_cfg_scale: 6.0
-  flow_shift: 7.0
+  flow_shift: 3.0             # SD3 timestep shift; 7.0 is tuned for 720p video, 3.0 fits 30x30 latents
   flow_reverse: true
   train:
     lr: 1.0e-4
     warmup_steps: 500
-    max_steps: 5000
+    max_steps: 150000
     batch_size: 1
     grad_accum: 1
-    ckpt_every: 500
-    log_every: 10
-    log_images_every: 100     # TensorBoard decoded pred-vs-GT panels (0 = off)
+    ckpt_every: 5000            # ~650MB each; 150k/500 would be ~200GB of checkpoints
+    log_every: 20
+    log_images_every: 500     # TensorBoard decoded pred-vs-GT panels (0 = off)
     seed: 1024
     zero_stage: 2
     gradient_checkpoint: true
@@ -79,15 +79,15 @@ text_encoder:
   mllm_image: last_history    # MLLM image = most recent historical frame slice
 
 losses:                       # anti-copy bundle; weight 0 disables a term (ablation 4)
-  w_flow: 1.0                 # flow-matching velocity MSE
-  w_copy: 0.5                 # copy-hinge: penalize copying last history frame beyond GT
-  w_grad: 0.2                 # latent gradient-difference (anti-blur)
-  w_traj_dice: 0.5            # decoded mask-channel soft Dice vs GT mask
-  w_traj_vol: 0.2             # tumor volume-delta consistency vs trajectory
+  w_flow: 1.0                 # flow-matching velocity MSE (the main objective)
+  w_copy: 0.3                 # copy-hinge: penalize copying last history frame beyond GT
+  w_grad: 0.1                 # latent gradient-difference (anti-blur)
+  w_traj_dice: 0.1            # decoded mask soft Dice vs GT — auxiliary, must not dominate
+  w_traj_vol: 0.05            # tumor volume-delta consistency vs trajectory
   traj_decode_every: 1        # decode every N steps (VAE decode of 1 slice is cheap)
   curriculum:
-    aux_start_step: 1000      # step where copy/trajectory terms start ramping in (0 = always on)
-    ramp_steps: 500           # linear ramp-in length
+    aux_start_step: 5000      # image-only phase first (scaled for 150k-step runs)
+    ramp_steps: 2000          # linear ramp-in length
 
 grpo:
   enabled: false              # post-training stage, run via scripts/grpo_train.py
@@ -106,7 +106,7 @@ grpo:
 
 inference:
   infer_steps: 50
-  flow_shift: 7.0
+  flow_shift: 3.0             # must match dit.flow_shift (training timestep distribution)
   seed: 0
   use_cpu_offload: true
   max_sequences: null         # cap # of test sequences (debug)
