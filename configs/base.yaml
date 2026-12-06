@@ -27,7 +27,7 @@ prompts:
 
 vae:
   name: 884-16c-hy
-  ckpt: null                  # combined {'vae','mask_head'} ckpt from train_vae.py
+  ckpt: ./checkpoints/vae/vae_mask_step20000.pt  # combined {'vae','mask_head'} ckpt from train_vae.py
   precision: fp32             # fine-tune in fp32 for stability
   in_channels: 3              # input: t1c, t1n, t2f
   out_channels: 3             # VAE reconstructs images only; mask via MaskHead
