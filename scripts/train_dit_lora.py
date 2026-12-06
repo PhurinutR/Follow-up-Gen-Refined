@@ -114,6 +114,16 @@ def main():
 
             hist = batch["history_latents"].to(device).float() * VAE_SCALING   # [1,T,16,30,30]
             x1 = batch["target_latent"].to(device).float() * VAE_SCALING       # [1,16,30,30]
+
+            # Curriculum: image losses (flow, grad) from step 0; copy/trajectory
+            # terms ramp in from aux_start_step over ramp_steps.
+            cur = cfg["losses"].get("curriculum", {})
+            cur_start, cur_ramp = cur.get("aux_start_step", 0), cur.get("ramp_steps", 500)
+            if cur_start > 0:
+                aux_scale = float(np.clip((step - cur_start) / max(1, cur_ramp), 0.0, 1.0))
+                loss_fn.set_curriculum_scale(aux_scale)
+            else:
+                aux_scale = 1.0
             n_hist = hist.shape[1]
             hist = hist.permute(0, 2, 1, 3, 4)                                 # [1,16,T,30,30]
 
@@ -160,6 +170,7 @@ def main():
             step += 1
 
             writer.add_scalar("lr", lr, step)
+            writer.add_scalar("loss/aux_scale", aux_scale, step)
             for k, v in terms.items():
                 writer.add_scalar(f"loss/{k}", v, step)
 

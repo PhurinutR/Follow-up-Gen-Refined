@@ -23,6 +23,7 @@ class LossBundle:
     def __init__(self, cfg: dict, vae=None, mask_head=None, scaling_factor: float = 0.476986,
                  device: str = "cuda"):
         self.w = cfg["losses"]
+        self._base_w = dict(self.w)     # pristine weights for curriculum scaling
         self.vae = vae                      # frozen image VAE (for image panels only)
         self.mask_head = mask_head          # latent -> mask decoder (for trajectory terms)
         self.scaling_factor = scaling_factor
@@ -32,6 +33,12 @@ class LossBundle:
             if m is not None:
                 m.requires_grad_(False)
                 m.eval()
+
+    def set_curriculum_scale(self, s: float):
+        """Scale the anti-copy / trajectory terms by s in [0,1] (curriculum ramp-in).
+        Flow and grad terms are always fully on."""
+        for k in ("w_copy", "w_traj_dice", "w_traj_vol"):
+            self.w[k] = self._base_w.get(k, 0.0) * s
 
     def decode_mask01(self, latent_scaled: torch.Tensor) -> torch.Tensor:
         """Latent (scaled) [B,16,30,30] -> predicted tumor prob [B,240,240].

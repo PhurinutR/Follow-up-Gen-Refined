@@ -85,6 +85,9 @@ losses:                       # anti-copy bundle; weight 0 disables a term (abla
   w_traj_dice: 0.5            # decoded mask-channel soft Dice vs GT mask
   w_traj_vol: 0.2             # tumor volume-delta consistency vs trajectory
   traj_decode_every: 1        # decode every N steps (VAE decode of 1 slice is cheap)
+  curriculum:
+    aux_start_step: 1000      # step where copy/trajectory terms start ramping in (0 = always on)
+    ramp_steps: 500           # linear ramp-in length
 
 grpo:
   enabled: false              # post-training stage, run via scripts/grpo_train.py
