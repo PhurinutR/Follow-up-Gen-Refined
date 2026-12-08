@@ -12,6 +12,23 @@ import torch
 from hyvideo.modules.posemb_layers import get_1d_rotary_pos_embed
 
 
+def _riflex_freqs(dim: int, pos: torch.Tensor, theta: float):
+    """RIFLEx frequency adjustment (temporal axis): components whose rotation
+    over the position range exceeds 0.9 of a full period are capped so they
+    never complete a period — preventing RoPE periodic repetition at large
+    day offsets. Same principle as the original pipeline's >192-frame fix."""
+    freqs = 1.0 / (
+        theta ** (torch.arange(0, dim, 2)[: (dim // 2)].float() / dim)
+    )
+    L = float(pos.max() - pos.min()) if pos.numel() > 0 else 1.0
+    L = max(L, 1e-6)
+    cap = 0.9 * 2 * torch.pi / L
+    for j in range(freqs.numel()):
+        if freqs[j] * L > 0.9 * 2 * torch.pi:
+            freqs[j] = cap
+    return freqs
+
+
 def build_rope_freqs(
     rope_dim_list,
     n_frames: int,
@@ -25,14 +42,14 @@ def build_rope_freqs(
 ):
     """Build (freqs_cos, freqs_sin) of shape [n_frames*h*w, head_dim].
 
-    Args:
-        rope_dim_list: e.g. [16, 56, 56] (temporal, h, w dims; sum = head_dim).
-        n_frames: number of latent frames (history + target).
-        h, w: latent patch grid (15, 15 for 240px slices with 8x VAE + patch 2).
-        days: list of rebased day offsets (len n_frames) or None.
-        mode: 'day_offset' uses days * day_scale; 'frame_index' uses 0..n_frames-1.
+    mode:
+      'day_offset'        - temporal positions = days * day_scale (plain RoPE)
+      'day_offset_riflex' - same positions, but frequency components that would
+                          repeat over the position range are capped below one
+                          period (RIFLEx fix for large day offsets)
+      'frame_index'       - integer positions 0..n_frames-1 (ablation)
     """
-    if mode == "day_offset":
+    if mode in ("day_offset", "day_offset_riflex"):
         assert days is not None, "day_offset mode requires rebased days"
         t_pos = torch.tensor(days, dtype=torch.float32) * day_scale
     else:
@@ -43,9 +60,15 @@ def build_rope_freqs(
     grid = torch.meshgrid(t_pos, h_pos, w_pos, indexing="ij")
     cos_parts, sin_parts = [], []
     for i, dim in enumerate(rope_dim_list):
-        cos_i, sin_i = get_1d_rotary_pos_embed(
-            dim, grid[i].reshape(-1), theta=theta, use_real=True,
-        )
+        if mode == "day_offset_riflex" and i == 0:
+            freqs_j = _riflex_freqs(dim, t_pos, theta)
+            angles = torch.outer(grid[i].reshape(-1), freqs_j)
+            cos_i = angles.cos().repeat_interleave(2, dim=1)
+            sin_i = angles.sin().repeat_interleave(2, dim=1)
+        else:
+            cos_i, sin_i = get_1d_rotary_pos_embed(
+                dim, grid[i].reshape(-1), theta=theta, use_real=True,
+            )
         cos_parts.append(cos_i)
         sin_parts.append(sin_i)
     freqs_cos = torch.cat(cos_parts, dim=1)
