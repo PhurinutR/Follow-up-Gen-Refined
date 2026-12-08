@@ -105,6 +105,17 @@ def main():
 
     grid = LAT_H // PATCH  # 15
     step = 0
+    resume_from = tc.get("resume_from")
+    if resume_from:
+        from followupgen.model import load_lora_kohya
+        import re
+        m = re.search(r"global_step(\d+)", resume_from)
+        assert m, f"resume_from must point to a global_step<N> dir: {resume_from}"
+        model = load_lora_kohya(model, os.path.join(resume_from, "pytorch_lora_kohaya_weights.safetensors"), device=device)
+        opt_state = torch.load(os.path.join(resume_from, "optimizer.pt"), map_location=device)
+        opt.load_state_dict(opt_state)
+        step = int(m.group(1))
+        print(f"Resumed from {resume_from} at step {step}")
     t0 = time.time()
     done = False
     while not done:

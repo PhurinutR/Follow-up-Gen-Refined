@@ -55,7 +55,7 @@ dit:
   lora_rank: 64
   lora_ckpt: null             # path to pytorch_lora_kohaya_weights.safetensors
   rope_time_mode: day_offset  # day_offset | frame_index   (ablation 2)
-  day_scale: 0.05             # temporal RoPE positions = rebased_days * day_scale
+  day_scale: 0.01             # temporal RoPE positions = rebased_days * day_scale (0.05 breaks conditioning at long gaps)
   embedded_cfg_scale: 6.0
   flow_shift: 3.0             # SD3 timestep shift; 7.0 is tuned for 720p video, 3.0 fits 30x30 latents
   flow_reverse: true
@@ -68,6 +68,7 @@ dit:
     ckpt_every: 5000            # ~650MB each; 150k/500 would be ~200GB of checkpoints
     log_every: 20
     log_images_every: 500     # TensorBoard decoded pred-vs-GT panels (0 = off)
+    resume_from: null           # checkpoint dir to resume from (e.g. checkpoints/dit_lora/checkpoints/global_step25000)
     seed: 1024
     zero_stage: 2
     gradient_checkpoint: true
