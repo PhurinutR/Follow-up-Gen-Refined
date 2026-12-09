@@ -127,7 +127,7 @@ def main():
             loss_acc = 0.0
             kl_acc = 0.0
             for k, ro in enumerate(rollouts):
-                _, new_lps, _, _ = sample_target_stochastic(
+                _, new_lps, _, _, _ = sample_target_stochastic(
                     model, cond, hist.to(torch.bfloat16), days, cfg,
                     seed=1000 * step + k, n_steps=S, shift=shift,
                     noise_level=gc["noise_level"], noises=ro["noises"], grad=True)

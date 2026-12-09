@@ -87,7 +87,7 @@ def sample_target_stochastic(model, cond, hist, days, cfg, seed=0, n_steps=20, s
 
     sigmas = shifted_sigmas(n_steps, shift)
     logprobs, ref_logprobs, used_noises = [], [] if ref_model is None else [], []
-    kl_analytic = [] if ref_model is None else None
+    kl_analytic = [] if ref_model is not None else None
     for i in range(n_steps):
         ctx = torch.enable_grad() if grad else torch.no_grad()
         with ctx:
