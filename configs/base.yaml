@@ -98,7 +98,7 @@ grpo:
   noise_level: 0.3            # SDE noise scale for stochastic rollouts
   lr: 1.0e-5
   clip_eps: 0.2
-  kl_beta: 0.0                # >0 would need a frozen reference DiT (extra 26GB VRAM)
+  kl_beta: 0.01               # KL penalty to the frozen supervised policy (0 = no ref model)
   log_images_every: 10        # TensorBoard rollout panels (0 = off)
   reward:
     w_mae: 1.0

@@ -68,11 +68,13 @@ def sample_target(model, cond, hist, days, cfg, seed=0, n_steps=50, shift=7.0):
 
 
 def sample_target_stochastic(model, cond, hist, days, cfg, seed=0, n_steps=20, shift=7.0,
-                             noise_level=0.3, noises=None, grad=False):
+                             noise_level=0.3, noises=None, grad=False, ref_model=None):
     """SDE sampler with per-step Gaussian log-probs (for GRPO).
 
     If `noises` (list of tensors, len n_steps) is given, those noises are reused
-    (log-prob recomputation pass). Returns (x0, logprobs[list], noises[list]).
+    (log-prob recomputation pass). If `ref_model` is given, its log-probs are
+    also returned (frozen reference policy for the KL term).
+    Returns (x0, logprobs[list], noises[list], ref_logprobs[list or None]).
     """
     device = hist.device
     dtype = torch.bfloat16 if cfg["dit"]["precision"] == "bf16" else torch.float16
@@ -84,7 +86,7 @@ def sample_target_stochastic(model, cond, hist, days, cfg, seed=0, n_steps=20, s
     x = torch.randn(1, 16, 2 * GRID, 2 * GRID, device=device, generator=g)
 
     sigmas = shifted_sigmas(n_steps, shift)
-    logprobs, used_noises = [], []
+    logprobs, ref_logprobs, used_noises = [], [] if ref_model is None else [], []
     for i in range(n_steps):
         ctx = torch.enable_grad() if grad else torch.no_grad()
         with ctx:
@@ -101,7 +103,15 @@ def sample_target_stochastic(model, cond, hist, days, cfg, seed=0, n_steps=20, s
             x_next = mean + std * eps
             lp = torch.distributions.Normal(mean, std).log_prob(x_next).sum(dim=(-3, -2, -1)).mean()
             logprobs.append(lp if grad else lp.detach())
+            if ref_model is not None:
+                with torch.no_grad():
+                    v_ref = dit_forward(ref_model, xt.detach(), sigmas[i].item(), cond,
+                                        freqs_cos, freqs_sin, cfg, n_hist, dtype)
+                    mean_ref = x.detach() + dt * v_ref
+                    lp_ref = torch.distributions.Normal(mean_ref, std).log_prob(
+                        x_next.detach()).sum(dim=(-3, -2, -1)).mean()
+                ref_logprobs.append(lp_ref.detach())
             # DDPO convention: each step is an independent policy step; the state
             # is detached so per-step graphs are independent (per-step backward works).
             x = x_next.detach()
-    return x, logprobs, used_noises
+    return x, logprobs, used_noises, ref_logprobs

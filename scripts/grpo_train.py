@@ -58,6 +58,15 @@ def main():
     model = load_dit_with_lora(cfg, device)
     model.base_model.model.gradient_checkpoint = True
     model.train()
+    # Frozen reference policy (same supervised LoRA) for the KL term — keeps the
+    # policy from drifting off what supervised training learned.
+    ref_model = None
+    if gc.get("kl_beta", 0.0) > 0:
+        ref_model = load_dit_with_lora(cfg, device)
+        ref_model.eval()
+        for p in ref_model.parameters():
+            p.requires_grad_(False)
+        print(f"Reference policy loaded for KL penalty (kl_beta={gc['kl_beta']})")
     conditioner = TextConditioner(cfg, device=device)
     vae, _, _ = build_4ch_vae(cfg, device=device, trainable=False)
     vae = vae.to(torch.float16)
@@ -91,15 +100,15 @@ def main():
             # ---- Rollouts (no grad) ----
             rollouts = []
             for k in range(K):
-                x0, lps, noises = sample_target_stochastic(
+                x0, lps, noises, ref_lps = sample_target_stochastic(
                     model, cond, hist.to(torch.bfloat16), days, cfg,
                     seed=1000 * step + k, n_steps=S, shift=shift,
-                    noise_level=gc["noise_level"], grad=False)
+                    noise_level=gc["noise_level"], grad=False, ref_model=ref_model)
                 pred_vol = decode_vol(vae, head, x0)
                 r, parts = rollout_rewards(pred_vol, gt_img, gt_mask, last_img, last_mask,
                                            gc["reward"])
-                rollouts.append({"noises": noises, "old_lps": lps, "reward": r,
-                                 "parts": parts, "pred_vol": pred_vol})
+                rollouts.append({"noises": noises, "old_lps": lps, "ref_lps": ref_lps,
+                                 "reward": r, "parts": parts, "pred_vol": pred_vol})
 
             rewards = torch.tensor([r_["reward"] for r_ in rollouts], device=device)
             adv = (rewards - rewards.mean()) / (rewards.std() + 1e-8)
@@ -107,17 +116,25 @@ def main():
             # ---- PPO update (recompute log-probs with grad) ----
             opt.zero_grad(set_to_none=True)
             loss_acc = 0.0
+            kl_acc = 0.0
             for k, ro in enumerate(rollouts):
-                _, new_lps, _ = sample_target_stochastic(
+                _, new_lps, _, _ = sample_target_stochastic(
                     model, cond, hist.to(torch.bfloat16), days, cfg,
                     seed=1000 * step + k, n_steps=S, shift=shift,
                     noise_level=gc["noise_level"], noises=ro["noises"], grad=True)
-                for i, (lp_new, lp_old) in enumerate(zip(new_lps, ro["old_lps"])):
+                for i, lp_new in enumerate(new_lps):
+                    lp_old = ro["old_lps"][i]
                     ratio = torch.exp(lp_new - lp_old)
                     a = adv[k]
                     surr = torch.min(ratio * a, ratio.clamp(1 - gc["clip_eps"], 1 + gc["clip_eps"]) * a)
-                    (-(surr) / (K * S)).backward()
-                    loss_acc += float(-surr) / (K * S)
+                    step_loss = -(surr) / (K * S)
+                    # KL(policy || ref) penalty, k1 estimator: mean(logπθ - logπref)
+                    if ref_model is not None:
+                        kl = gc["kl_beta"] * (lp_new - ro["ref_lps"][i]) / (K * S)
+                        step_loss = step_loss + kl
+                        kl_acc += float(kl)
+                    step_loss.backward()
+                    loss_acc += float(step_loss)
             torch.nn.utils.clip_grad_norm_(lora_params, 1.0)
             opt.step()
             step += 1
@@ -126,6 +143,7 @@ def main():
             writer.add_scalar("reward/mean", r_mean, step)
             writer.add_scalar("reward/std", rewards.std().item(), step)
             writer.add_scalar("loss", loss_acc, step)
+            writer.add_scalar("kl", kl_acc, step)
             for name in rollouts[0]["parts"]:
                 writer.add_scalar(f"reward_parts/{name}",
                                   np.mean([ro["parts"][name] for ro in rollouts]), step)
@@ -136,7 +154,7 @@ def main():
                                  rollout_panel([ro["pred_vol"] for ro in rollouts] + [gt_vol4]), step)
             if step % 1 == 0:
                 print(f"iter {step:4d} | reward {r_mean:.4f} | adv_std {adv.std().item():.3f} "
-                      f"| loss {loss_acc:.4f} | parts {rollouts[0]['parts']} | {time.time()-t0:.0f}s")
+                      f"| loss {loss_acc:.4f} | kl {kl_acc:.4f} | parts {rollouts[0]['parts']} | {time.time()-t0:.0f}s")
             if step % save_every == 0 or step >= max_iter:
                 ckpt_dir = os.path.join(out_dir, f"checkpoints/grpo_step{step}")
                 os.makedirs(ckpt_dir, exist_ok=True)
