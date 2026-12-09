@@ -66,6 +66,7 @@ def main():
         ref_model.eval()
         for p in ref_model.parameters():
             p.requires_grad_(False)
+        ref_model.to("cpu")   # stays on CPU except during the rollout phase
         print(f"Reference policy loaded for KL penalty (kl_beta={gc['kl_beta']})")
     conditioner = TextConditioner(cfg, device=device)
     vae, _, _ = build_4ch_vae(cfg, device=device, trainable=False)
@@ -98,6 +99,10 @@ def main():
             last_mask = batch["last_hist_mask"][0].float().to(device)
 
             # ---- Rollouts (no grad) ----
+            # Reference policy is only needed here; keep it on CPU during the
+            # grad-heavy update phase to stay within VRAM.
+            if ref_model is not None:
+                ref_model.to(device)
             rollouts = []
             for k in range(K):
                 x0, lps, noises, ref_lps = sample_target_stochastic(
@@ -109,6 +114,9 @@ def main():
                                            gc["reward"])
                 rollouts.append({"noises": noises, "old_lps": lps, "ref_lps": ref_lps,
                                  "reward": r, "parts": parts, "pred_vol": pred_vol})
+            if ref_model is not None:
+                ref_model.to("cpu")
+                torch.cuda.empty_cache()
 
             rewards = torch.tensor([r_["reward"] for r_ in rollouts], device=device)
             adv = (rewards - rewards.mean()) / (rewards.std() + 1e-8)
