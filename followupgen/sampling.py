@@ -87,6 +87,7 @@ def sample_target_stochastic(model, cond, hist, days, cfg, seed=0, n_steps=20, s
 
     sigmas = shifted_sigmas(n_steps, shift)
     logprobs, ref_logprobs, used_noises = [], [] if ref_model is None else [], []
+    kl_analytic = [] if ref_model is None else None
     for i in range(n_steps):
         ctx = torch.enable_grad() if grad else torch.no_grad()
         with ctx:
@@ -110,8 +111,12 @@ def sample_target_stochastic(model, cond, hist, days, cfg, seed=0, n_steps=20, s
                     mean_ref = x.detach() + dt * v_ref
                     lp_ref = torch.distributions.Normal(mean_ref, std).log_prob(
                         x_next.detach()).sum(dim=(-3, -2, -1)).mean()
+                    # Analytic KL(policy||ref) for two Gaussians with equal sigma:
+                    # 0.5 * ||mean - mean_ref||^2 / std^2 — honest display value.
+                    kl_step = 0.5 * (((mean.detach() - mean_ref) / std) ** 2).sum(dim=(-3, -2, -1)).mean()
                 ref_logprobs.append(lp_ref.detach())
+                kl_analytic.append(kl_step.detach() if not grad else kl_step)
             # DDPO convention: each step is an independent policy step; the state
             # is detached so per-step graphs are independent (per-step backward works).
             x = x_next.detach()
-    return x, logprobs, used_noises, ref_logprobs
+    return x, logprobs, used_noises, ref_logprobs, kl_analytic

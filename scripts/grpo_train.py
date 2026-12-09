@@ -105,7 +105,7 @@ def main():
                 ref_model.to(device)
             rollouts = []
             for k in range(K):
-                x0, lps, noises, ref_lps = sample_target_stochastic(
+                x0, lps, noises, ref_lps, kl_ana = sample_target_stochastic(
                     model, cond, hist.to(torch.bfloat16), days, cfg,
                     seed=1000 * step + k, n_steps=S, shift=shift,
                     noise_level=gc["noise_level"], grad=False, ref_model=ref_model)
@@ -113,7 +113,8 @@ def main():
                 r, parts = rollout_rewards(pred_vol, gt_img, gt_mask, last_img, last_mask,
                                            gc["reward"])
                 rollouts.append({"noises": noises, "old_lps": lps, "ref_lps": ref_lps,
-                                 "reward": r, "parts": parts, "pred_vol": pred_vol})
+                                 "kl_ana": kl_ana, "reward": r, "parts": parts,
+                                 "pred_vol": pred_vol})
             if ref_model is not None:
                 ref_model.to("cpu")
                 torch.cuda.empty_cache()
@@ -151,6 +152,12 @@ def main():
             writer.add_scalar("reward/mean", r_mean, step)
             writer.add_scalar("reward/std", rewards.std().item(), step)
             writer.add_scalar("loss", loss_acc, step)
+            if ref_model is not None:
+                kl_ana_mean = float(torch.stack(
+                    [ro["kl_ana"][i] for ro in rollouts for i in range(S)]).mean())
+            else:
+                kl_ana_mean = 0.0
+            writer.add_scalar("kl_analytic", kl_ana_mean, step)
             writer.add_scalar("kl", kl_acc, step)
             for name in rollouts[0]["parts"]:
                 writer.add_scalar(f"reward_parts/{name}",
@@ -162,7 +169,8 @@ def main():
                                  rollout_panel([ro["pred_vol"] for ro in rollouts] + [gt_vol4]), step)
             if step % 1 == 0:
                 print(f"iter {step:4d} | reward {r_mean:.4f} | adv_std {adv.std().item():.3f} "
-                      f"| loss {loss_acc:.4f} | kl {kl_acc:.4f} | parts {rollouts[0]['parts']} | {time.time()-t0:.0f}s")
+                      f"| loss {loss_acc:.4f} | kl {kl_acc:.4f} | kl_ana {kl_ana_mean:.6f} "
+                      f"| parts {rollouts[0]['parts']} | {time.time()-t0:.0f}s")
             if step % save_every == 0 or step >= max_iter:
                 ckpt_dir = os.path.join(out_dir, f"checkpoints/grpo_step{step}")
                 os.makedirs(ckpt_dir, exist_ok=True)
