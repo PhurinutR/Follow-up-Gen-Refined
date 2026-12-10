@@ -227,15 +227,30 @@ def inject_lora(model: nn.Module, rank: int = 64):
 
 
 def save_lora_kohya(model: nn.Module, path: str, dtype=torch.float32):
-    """Save LoRA weights in kohya format (same as the original repo)."""
+    """Save LoRA weights in kohya format (prefix must match the loader's expectation:
+    keys like 'Hunyuan_video_I2V_lora_double_blocks_...')."""
     from safetensors.torch import save_file
     from hyvideo.utils.train_utils import get_module_kohya_state_dict
 
-    sd = get_module_kohya_state_dict(model, prefix="Hunyuan_video_I2V", dtype=dtype)
+    sd = get_module_kohya_state_dict(model, prefix="Hunyuan_video_I2V_lora", dtype=dtype)
     save_file(sd, path)
 
 
 def load_lora_kohya(model: nn.Module, path: str, device="cuda"):
-    from hyvideo.utils.train_utils import load_lora
+    """Load kohya-format LoRA. Tolerates both key formats:
+    correct ('Hunyuan_video_I2V_lora_...') and the buggy format saved without
+    '_lora' ('Hunyuan_video_I2V_...') used by early checkpoints."""
+    from safetensors.torch import load_file
+    from hyvideo.utils.train_utils import convert_kohya_to_peft_keys
 
-    return load_lora(model, path, device=device)
+    weights = load_file(path)
+    fixed = {}
+    for k, v in weights.items():
+        if ".alpha" in k:
+            continue
+        if "_lora_" not in k:
+            k = k.replace("Hunyuan_video_I2V_", "Hunyuan_video_I2V_lora_", 1)
+        fixed[k] = v
+    peft_weights = convert_kohya_to_peft_keys(fixed, kohya_prefix="Hunyuan_video_I2V", device=device)
+    model.load_state_dict(peft_weights, strict=False)
+    return model
